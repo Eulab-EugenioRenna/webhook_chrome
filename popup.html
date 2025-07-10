@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html>
+  <head>
+    <title>Webhook Settings</title>
+    <style>
+      body {
+        font-family: Arial, sans-serif;
+        width: 280px;
+        padding: 16px;
+        background-color: #f8f9fa;
+      }
+      h2 {
+        font-size: 16px;
+        margin-bottom: 10px;
+      }
+      input {
+        width: 100%;
+        padding: 6px 8px;
+        margin-bottom: 10px;
+        border: 1px solid #ccc;
+        border-radius: 6px;
+      }
+      button {
+        width: 100%;
+        padding: 8px;
+        border: none;
+        border-radius: 6px;
+        font-weight: bold;
+        cursor: pointer;
+      }
+      #save {
+        background-color: #007bff;
+        color: white;
+        margin-bottom: 8px;
+      }
+      #send {
+        background-color: #28a745;
+        color: white;
+      }
+    </style>
+  </head>
+  <body>
+    <h2>
+      Webhook URL
+      <span
+        id="status"
+        style="
+          float: right;
+          font-size: 12px;
+          padding: 2px 6px;
+          border-radius: 12px;
+        "
+      ></span>
+    </h2>
+    <input
+      id="webhook"
+      type="text"
+      placeholder="https://..."
+    />
+    <button id="save">Salva</button>
+    <button id="send">Invia link corrente</button>
+    <script src="popup.js"></script>
+  </body>
+</html>
