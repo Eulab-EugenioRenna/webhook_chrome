@@ -37,6 +37,23 @@
         background-color: #28a745;
         color: white;
       }
+      #send-direct {
+        background-color: #6f42c1;
+        color: white;
+        margin-top: 8px;
+      }
+      button:disabled {
+        cursor: wait;
+        opacity: 0.7;
+      }
+      .divider {
+        border: 0;
+        border-top: 1px solid #d8dce0;
+        margin: 14px 0;
+      }
+      .direct-title {
+        margin: 0 0 8px;
+      }
     </style>
   </head>
   <body>
@@ -58,7 +75,10 @@
       placeholder="https://..."
     />
     <button id="save">Salva</button>
-    <button id="send">Invia link corrente</button>
-    <script src="popup.js"></script>
+    <button id="send">Invia link corrente al webhook</button>
+    <hr class="divider" />
+    <h2 class="direct-title">Modalità diretta</h2>
+    <button id="send-direct">Analizza e salva su PocketBase</button>
+    <script type="module" src="popup.js"></script>
   </body>
 </html>

@@ -1,6 +1,9 @@
+import { analyzeAndSavePage } from "./direct-mode.mjs";
+
 const webhookInput = document.getElementById("webhook");
 const saveBtn = document.getElementById("save");
 const sendBtn = document.getElementById("send");
+const directBtn = document.getElementById("send-direct");
 const statusBadge = document.getElementById("status");
 
 function updateBadge(url) {
@@ -76,4 +79,53 @@ sendBtn.addEventListener("click", () => {
         });
     });
   });
+});
+
+directBtn.addEventListener("click", async () => {
+  directBtn.disabled = true;
+  directBtn.textContent = "Analisi e salvataggio...";
+
+  try {
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab?.url || !/^https?:\/\//i.test(tab.url)) {
+      throw new Error("Apri una normale pagina web prima di usare PocketBase.");
+    }
+
+    const [{ result: pageContext } = {}] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: () => {
+        const description =
+          document.querySelector('meta[name="description"]')?.content ||
+          document.querySelector('meta[property="og:description"]')?.content ||
+          "";
+        const text = (document.body?.innerText || "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 12000);
+
+        return { description: description.trim(), text };
+      }
+    });
+
+    const record = await analyzeAndSavePage({
+      title: tab.title || tab.url,
+      url: tab.url,
+      description: pageContext?.description || "",
+      text: pageContext?.text || ""
+    });
+
+    chrome.notifications.create({
+      type: "basic",
+      iconUrl: "icon.png",
+      title: "Tool salvato",
+      message: `${record.name || tab.title || "La pagina"} è stato salvato in PocketBase.`
+    });
+    window.close();
+  } catch (error) {
+    console.error("Errore modalità PocketBase:", error);
+    alert(error instanceof Error ? error.message : "Errore durante il salvataggio.");
+  } finally {
+    directBtn.disabled = false;
+    directBtn.textContent = "Analizza e salva su PocketBase";
+  }
 });
