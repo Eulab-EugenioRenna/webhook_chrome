@@ -1,10 +1,11 @@
 {
   "manifest_version": 3,
   "name": "Send Page Info to Webhook",
-  "version": "1.3",
+  "version": "1.4",
   "permissions": ["activeTab", "storage", "notifications", "scripting"],
   "host_permissions": [
     "https://ollama.eulab.cloud/*",
+    "https://ollama.com/*",
     "https://pocketbase.eulab.cloud/*"
   ],
   "action": {

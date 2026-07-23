@@ -42,6 +42,16 @@
         color: white;
         margin-top: 8px;
       }
+      #save-ollama-key {
+        background-color: #495057;
+        color: white;
+      }
+      .hint {
+        color: #6c757d;
+        font-size: 11px;
+        line-height: 1.35;
+        margin: -4px 0 8px;
+      }
       button:disabled {
         cursor: wait;
         opacity: 0.7;
@@ -78,6 +88,16 @@
     <button id="send">Invia link corrente al webhook</button>
     <hr class="divider" />
     <h2 class="direct-title">Modalità diretta</h2>
+    <input
+      id="ollama-api-key"
+      type="password"
+      placeholder="Ollama API key per web_search"
+      autocomplete="off"
+    />
+    <p class="hint">
+      Salvata solo in locale nel browser, non sincronizzata.
+    </p>
+    <button id="save-ollama-key">Salva API key</button>
     <button id="send-direct">Analizza e salva su PocketBase</button>
     <script type="module" src="popup.js"></script>
   </body>

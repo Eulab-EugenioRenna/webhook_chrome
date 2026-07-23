@@ -4,6 +4,8 @@ const webhookInput = document.getElementById("webhook");
 const saveBtn = document.getElementById("save");
 const sendBtn = document.getElementById("send");
 const directBtn = document.getElementById("send-direct");
+const ollamaApiKeyInput = document.getElementById("ollama-api-key");
+const saveOllamaKeyBtn = document.getElementById("save-ollama-key");
 const statusBadge = document.getElementById("status");
 
 function updateBadge(url) {
@@ -23,6 +25,25 @@ chrome.storage.sync.get("webhookUrl", (data) => {
   const url = data.webhookUrl;
   if (url) webhookInput.value = url;
   updateBadge(url);
+});
+
+chrome.storage.local.get("ollamaApiKey", (data) => {
+  if (data.ollamaApiKey) {
+    ollamaApiKeyInput.value = data.ollamaApiKey;
+  }
+});
+
+saveOllamaKeyBtn.addEventListener("click", () => {
+  const ollamaApiKey = ollamaApiKeyInput.value.trim();
+  if (!ollamaApiKey) {
+    alert("Inserisci una Ollama API key valida.");
+    return;
+  }
+
+  chrome.storage.local.set({ ollamaApiKey }, () => {
+    saveOllamaKeyBtn.textContent = "Salvata!";
+    setTimeout(() => (saveOllamaKeyBtn.textContent = "Salva API key"), 1000);
+  });
 });
 
 // Salvataggio
@@ -94,25 +115,30 @@ directBtn.addEventListener("click", async () => {
     const [{ result: pageContext } = {}] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: () => {
-        const description =
-          document.querySelector('meta[name="description"]')?.content ||
-          document.querySelector('meta[property="og:description"]')?.content ||
-          "";
-        const text = (document.body?.innerText || "")
-          .replace(/\s+/g, " ")
-          .trim()
-          .slice(0, 12000);
+        const metaContent = (selector) =>
+          document.querySelector(selector)?.content?.trim() || "";
 
-        return { description: description.trim(), text };
+        return {
+          meta: {
+            description: metaContent('meta[name="description"]'),
+            keywords: metaContent('meta[name="keywords"]'),
+            ogDescription: metaContent('meta[property="og:description"]'),
+            ogTitle: metaContent('meta[property="og:title"]'),
+            siteName: metaContent('meta[property="og:site_name"]')
+          }
+        };
       }
     });
 
-    const record = await analyzeAndSavePage({
-      title: tab.title || tab.url,
-      url: tab.url,
-      description: pageContext?.description || "",
-      text: pageContext?.text || ""
-    });
+    const { ollamaApiKey } = await chrome.storage.local.get("ollamaApiKey");
+    const record = await analyzeAndSavePage(
+      {
+        title: tab.title || tab.url,
+        url: tab.url,
+        meta: pageContext?.meta || {}
+      },
+      ollamaApiKey
+    );
 
     chrome.notifications.create({
       type: "basic",
