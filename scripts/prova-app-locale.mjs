@@ -48,8 +48,8 @@ mkdirSync(MIG);
 for (const f of [
   "1797562345_snapshot_tools_ai.js",
   "1797562346_scout_auth.js",
-  "1797562347_tools_ai_write_rules_scout.js",
-  "1797562348_app_users.js"
+  "1797562347_app_users.js",
+  "1797562349_tools_ai_write_rules_scout.js"
 ]) {
   copyFileSync(join(APP_DIR, "pb_migrations", f), join(MIG, f));
 }

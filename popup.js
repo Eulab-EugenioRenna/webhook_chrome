@@ -1,4 +1,4 @@
-import { AppError, analyzeAndSavePage, loginToApp } from "./direct-mode.mjs";
+import { AppError, analyzeAndSavePage, loginToApp, userMessage } from "./direct-mode.mjs";
 import { clearSession, handleAuthFailure, readSession, writeSession } from "./session.mjs";
 
 const webhookInput = document.getElementById("webhook");
@@ -30,13 +30,7 @@ function renderAuth(connected) {
   logoutBtn.hidden = !connected;
 }
 
-// Messaggi per l'utente: solo testi già filtrati (AppError), mai token o password.
-function userMessage(error) {
-  if (error instanceof AppError) return error.message;
-  return error instanceof Error && error.message
-    ? error.message
-    : "Operazione non riuscita. Riprova.";
-}
+// Messaggi per l'utente: solo testi già filtrati (AppError); per ogni altro errore un messaggio fisso (userMessage).
 
 readSession(chrome.storage.local)
   .then((session) => renderAuth(Boolean(session)))
@@ -179,7 +173,10 @@ directBtn.addEventListener("click", async () => {
 
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (!tab?.url || !/^https?:\/\//i.test(tab.url)) {
-      throw new Error("Apri una normale pagina web prima di usare la modalità diretta.");
+      throw new AppError(
+        "no_page",
+        "Apri una normale pagina web prima di usare la modalità diretta."
+      );
     }
 
     const [{ result: pageContext } = {}] = await chrome.scripting.executeScript({
@@ -220,7 +217,7 @@ directBtn.addEventListener("click", async () => {
     window.close();
   } catch (error) {
     // Nel log solo il tipo di errore: niente messaggi grezzi, token o password.
-    console.error("Errore modalità diretta:", error instanceof AppError ? error.code : "errore");
+    console.error("Errore modalità diretta:", error instanceof AppError ? error.code : "unexpected");
     if (await handleAuthFailure(error, chrome.storage.local)) {
       // 401 o nessuna sessione: token cancellato, si chiede un nuovo login (nessun ritentativo).
       renderAuth(false);

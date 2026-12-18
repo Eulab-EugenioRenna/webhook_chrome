@@ -23,6 +23,37 @@ export class AppError extends Error {
   }
 }
 
+/**
+ * Limiti dello schema di scrittura dell'app (ToolCreateSchema in
+ * src/lib/tools-schema.ts, ramo eulab/proteggi-route): oltre questi valori
+ * l'app risponde 400. Qui si tronca prima di inviare.
+ */
+export const FIELD_LIMITS = Object.freeze({
+  name: 500,
+  normalizedName: 500,
+  brand: 500,
+  source: 500,
+  category: 200,
+  link: 2000,
+  description: 5000,
+  tag: 200,
+  concept: 300,
+  useCase: 300,
+  listLength: 50
+});
+
+export const GENERIC_ERROR_MESSAGE =
+  "Operazione non riuscita. Riprova; se continua, controlla la pagina e il collegamento.";
+
+/**
+ * Messaggio mostrabile all'utente. Solo gli AppError hanno testo già filtrato;
+ * per ogni altro errore (testo del modello, nomi di tool scelti dal modello,
+ * messaggi di JSON.parse…) si usa un messaggio fisso.
+ */
+export function userMessage(error) {
+  return error instanceof AppError ? error.message : GENERIC_ERROR_MESSAGE;
+}
+
 const TOOL_SCHEMA = {
   type: "object",
   additionalProperties: false,
@@ -109,11 +140,36 @@ function requireBoolean(value, label) {
   return value;
 }
 
-function requireStringList(value, label) {
+function truncate(text, max) {
+  let out = text.length > max ? text.slice(0, max) : text;
+  // non lasciare mezza coppia surrogata in fondo
+  const last = out.charCodeAt(out.length - 1);
+  if (out.length < text.length && last >= 0xd800 && last <= 0xdbff) {
+    out = out.slice(0, -1);
+  }
+  return out.trim();
+}
+
+function requireLimitedString(value, label, max) {
+  return truncate(requireString(value, label), max);
+}
+
+function requireStringList(value, label, maxItem) {
   if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
     throw new Error(`${label} non valido nella risposta AI.`);
   }
-  return [...new Set(value.map((item) => item.trim()).filter(Boolean))];
+  const items = value.map((item) => truncate(item, maxItem)).filter(Boolean);
+  return [...new Set(items)].slice(0, FIELD_LIMITS.listLength);
+}
+
+/** Si ferma prima di qualsiasi richiesta se il link non sta nel limite dell'app. */
+function assertLinkWithinLimit(url) {
+  if (typeof url === "string" && url.length > FIELD_LIMITS.link) {
+    throw new AppError(
+      "link_too_long",
+      "L'indirizzo di questa pagina è troppo lungo per essere salvato su AI Tool Deck."
+    );
+  }
 }
 
 function parseModelJson(content) {
@@ -181,32 +237,40 @@ export function normalizeToolPayload(
 ) {
   const raw = requireObject(rawValue, "Payload");
   const summary = requireObject(raw.summary, "Summary");
-  const name = requireString(raw.name, "Nome");
-  const category = requireString(raw.category, "Categoria");
-  const description = requireString(summary.summary, "Descrizione");
+  const name = requireLimitedString(raw.name, "Nome", FIELD_LIMITS.name);
+  const category = requireLimitedString(raw.category, "Categoria", FIELD_LIMITS.category);
+  const description = requireLimitedString(
+    summary.summary,
+    "Descrizione",
+    FIELD_LIMITS.description
+  );
   requireString(raw.link, "Link");
   requireString(raw.source, "Source");
   requireString(summary.category, "Categoria summary");
   requireString(summary.derivedLink, "Link derivato");
   requireString(summary.name, "Nome summary");
+  assertLinkWithinLimit(page.url);
 
   return {
-    brand: requireString(raw.brand, "Brand"),
+    brand: requireLimitedString(raw.brand, "Brand", FIELD_LIMITS.brand),
     category,
     link: page.url,
     name,
-    source: config.source,
+    source: truncate(config.source, FIELD_LIMITS.source),
     summary: {
       apiAvailable: requireBoolean(summary.apiAvailable, "Disponibilità API"),
       category,
-      concepts: requireStringList(summary.concepts, "Concetti"),
+      concepts: requireStringList(summary.concepts, "Concetti", FIELD_LIMITS.concept),
       derivedLink: page.url,
       name,
-      normalizedName: requireString(summary.normalizedName, "Nome normalizzato")
-        .replace(/\s+/g, " "),
+      normalizedName: requireLimitedString(
+        summary.normalizedName,
+        "Nome normalizzato",
+        FIELD_LIMITS.normalizedName
+      ).replace(/\s+/g, " "),
       summary: description,
-      tags: requireStringList(summary.tags, "Tag"),
-      useCases: requireStringList(summary.useCases, "Casi d'uso")
+      tags: requireStringList(summary.tags, "Tag", FIELD_LIMITS.tag),
+      useCases: requireStringList(summary.useCases, "Casi d'uso", FIELD_LIMITS.useCase)
     }
   };
 }
@@ -271,8 +335,13 @@ export async function analyzePage(
   config = DIRECT_MODE_CONFIG
 ) {
   if (typeof ollamaApiKey !== "string" || !ollamaApiKey.trim()) {
-    throw new Error("Configura prima la Ollama API key per il web search.");
+    throw new AppError(
+      "ollama_key_missing",
+      "Configura prima la Ollama API key per il web search."
+    );
   }
+  // Prima di spendere richieste AI: se il link non entra nei limiti dell'app, ci si ferma qui.
+  assertLinkWithinLimit(page?.url);
 
   const messages = initialMessages(page, config);
   let searchCount = 0;
@@ -335,7 +404,7 @@ export async function analyzePage(
     try {
       return normalizeToolPayload(parseModelJson(content), page, config);
     } catch (error) {
-      if (round === 5) {
+      if (round === 5 || error instanceof AppError) {
         throw error;
       }
       const reason = error instanceof Error ? error.message : "JSON non valido";
@@ -365,10 +434,12 @@ async function appRequest(url, init, fetchImpl, config) {
       ...init,
       credentials: "omit",
       cache: "no-store",
+      // Mai seguire un redirect: password e Bearer non devono partire verso un altro host.
+      redirect: "error",
       signal: AbortSignal.timeout(config.appTimeoutMs)
     });
   } catch {
-    // Rete assente, timeout o origine non ammessa dal CORS dell'app: nessun dettaglio.
+    // Rete assente, timeout, redirect rifiutato o origine non ammessa dal CORS dell'app: nessun dettaglio.
     throw new AppError(
       "unavailable",
       "Impossibile contattare AI Tool Deck. Controlla la connessione e riprova più tardi."
@@ -456,6 +527,7 @@ export async function saveToApp(
   if (typeof token !== "string" || !token) {
     throw new AppError("not_connected", "Collega prima il tuo account AI Tool Deck.");
   }
+  assertLinkWithinLimit(payload?.link);
 
   const response = await appRequest(
     `${config.appUrl}${config.appToolsPath}`,
