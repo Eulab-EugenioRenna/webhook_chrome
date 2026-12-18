@@ -64,6 +64,31 @@
       .direct-title {
         margin: 0 0 8px;
       }
+      .account {
+        margin-bottom: 4px;
+      }
+      #logout {
+        background-color: #6c757d;
+        color: white;
+        margin-bottom: 8px;
+      }
+      #login-submit {
+        background-color: #0d6efd;
+        color: white;
+        margin-bottom: 8px;
+      }
+      .message {
+        font-size: 12px;
+        line-height: 1.35;
+        margin: 0 0 8px;
+        min-height: 0;
+      }
+      .message.error {
+        color: #b02a37;
+      }
+      [hidden] {
+        display: none !important;
+      }
     </style>
   </head>
   <body>
@@ -88,6 +113,37 @@
     <button id="send">Invia link corrente al webhook</button>
     <hr class="divider" />
     <h2 class="direct-title">Modalità diretta</h2>
+    <div class="account">
+      <strong>AI Tool Deck</strong>
+      <span
+        id="auth-status"
+        style="
+          float: right;
+          font-size: 12px;
+          padding: 2px 6px;
+          border-radius: 12px;
+        "
+      ></span>
+    </div>
+    <p id="auth-message" class="message" role="status" hidden></p>
+    <form id="login-form" autocomplete="off">
+      <input
+        id="login-email"
+        type="email"
+        placeholder="Email"
+        autocomplete="username"
+      />
+      <input
+        id="login-password"
+        type="password"
+        placeholder="Password"
+        autocomplete="current-password"
+      />
+      <p class="hint">La password non viene salvata: serve solo per il collegamento.</p>
+      <button id="login-submit" type="submit">Collega</button>
+    </form>
+    <button id="logout" type="button" hidden>Esci</button>
+    <hr class="divider" />
     <input
       id="ollama-api-key"
       type="password"
@@ -98,7 +154,7 @@
       Salvata solo in locale nel browser, non sincronizzata.
     </p>
     <button id="save-ollama-key">Salva API key</button>
-    <button id="send-direct">Analizza e salva su PocketBase</button>
+    <button id="send-direct">Analizza e salva su AI Tool Deck</button>
     <script type="module" src="popup.js"></script>
   </body>
 </html>

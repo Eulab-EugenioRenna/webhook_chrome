@@ -2,10 +2,26 @@ export const DIRECT_MODE_CONFIG = Object.freeze({
   model: "gemma4:31b-cloud",
   ollamaChatUrl: "https://ollama.eulab.cloud/api/chat",
   ollamaWebSearchUrl: "https://ollama.com/api/web_search",
-  pocketBaseCollection: "tools_ai",
-  pocketBaseUrl: "https://pocketbase.eulab.cloud",
+  // La scrittura passa SOLO dalla route dell'app (Bearer), mai da PocketBase.
+  appUrl: "https://ai-tool.eulab.cloud",
+  appLoginPath: "/api/auth/login",
+  appToolsPath: "/api/tools",
+  appTimeoutMs: 20000,
+  toolsCollection: "tools_ai",
   source: "chrome-extension"
 });
+
+/**
+ * Errore con messaggio già pronto per l'utente: mai token, password, corpi di
+ * risposta o dettagli interni. `code` serve al popup per decidere cosa fare.
+ */
+export class AppError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = "AppError";
+    this.code = code;
+  }
+}
 
 const TOOL_SCHEMA = {
   type: "object",
@@ -196,8 +212,8 @@ export function normalizeToolPayload(
 }
 
 async function errorMessage(response, prefix) {
-  const body = (await response.text()).trim();
-  return `${prefix}: ${response.status}${body ? ` ${body.slice(0, 300)}` : ""}`;
+  // Solo il codice di stato: il corpo della risposta non va mostrato all'utente.
+  return `${prefix}: codice ${response.status}.`;
 }
 
 function readToolArguments(value) {
@@ -336,40 +352,178 @@ export async function analyzePage(
   throw new Error("Ollama non ha prodotto un JSON valido entro il limite di tentativi.");
 }
 
-export async function saveToPocketBase(payload, fetchImpl = fetch, config = DIRECT_MODE_CONFIG) {
-  const endpoint =
-    `${config.pocketBaseUrl}/api/collections/` +
-    `${encodeURIComponent(config.pocketBaseCollection)}/records`;
-  const response = await fetchImpl(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
-  });
+function retryHint(response) {
+  const seconds = Number.parseInt(response.headers?.get?.("Retry-After") ?? "", 10);
+  if (!Number.isFinite(seconds) || seconds <= 0) return "tra qualche minuto";
+  if (seconds <= 90) return `tra ${seconds} secondi`;
+  return `tra circa ${Math.ceil(seconds / 60)} minuti`;
+}
 
+async function appRequest(url, init, fetchImpl, config) {
+  try {
+    return await fetchImpl(url, {
+      ...init,
+      credentials: "omit",
+      cache: "no-store",
+      signal: AbortSignal.timeout(config.appTimeoutMs)
+    });
+  } catch {
+    // Rete assente, timeout o origine non ammessa dal CORS dell'app: nessun dettaglio.
+    throw new AppError(
+      "unavailable",
+      "Impossibile contattare AI Tool Deck. Controlla la connessione e riprova più tardi."
+    );
+  }
+}
+
+/**
+ * Login dell'estensione. La password viene inviata e non conservata qui:
+ * restituisce solo `{ token, expiresAt }`.
+ */
+export async function loginToApp(
+  email,
+  password,
+  fetchImpl = fetch,
+  config = DIRECT_MODE_CONFIG,
+  now = Date.now()
+) {
+  if (typeof email !== "string" || !email.trim() || typeof password !== "string" || !password) {
+    throw new AppError("invalid_input", "Inserisci email e password.");
+  }
+
+  const response = await appRequest(
+    `${config.appUrl}${config.appLoginPath}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Auth-Client": "extension" },
+      body: JSON.stringify({ email: email.trim(), password })
+    },
+    fetchImpl,
+    config
+  );
+
+  if (response.status === 401) {
+    throw new AppError("invalid_credentials", "Email o password non corrette.");
+  }
+  if (response.status === 429) {
+    throw new AppError(
+      "rate_limited",
+      `Troppi tentativi di accesso: riprova ${retryHint(response)}.`
+    );
+  }
+  if (response.status === 404) {
+    throw new AppError("login_disabled", "L'accesso all'app non è ancora attivo.");
+  }
+  if (response.status === 400) {
+    throw new AppError("invalid_input", "Email o password non valide.");
+  }
   if (!response.ok) {
-    throw new Error(await errorMessage(response, "PocketBase non ha salvato il record"));
+    throw new AppError(
+      "unavailable",
+      "AI Tool Deck non è disponibile in questo momento. Riprova più tardi."
+    );
   }
 
-  const record = requireObject(await response.json(), "Record PocketBase");
-  requireString(record.id, "ID PocketBase");
-  requireString(record.collectionId, "Collection ID PocketBase");
-  requireString(record.created, "Data creazione PocketBase");
-  requireString(record.updated, "Data aggiornamento PocketBase");
-  requireBoolean(record.deleted, "Stato eliminazione PocketBase");
-  if (record.collectionName !== config.pocketBaseCollection) {
-    throw new Error("Collection PocketBase inattesa nella risposta.");
+  const unexpected = new AppError(
+    "unexpected",
+    "Risposta dell'app non valida. Riprova più tardi."
+  );
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw unexpected;
   }
-  normalizeToolPayload(record, { url: requireString(record.link, "Link PocketBase") }, config);
+  const expires = Date.parse(data?.expiresAt);
+  if (
+    typeof data?.token !== "string" ||
+    !data.token.trim() ||
+    !Number.isFinite(expires) ||
+    expires <= now
+  ) {
+    throw unexpected;
+  }
+  return { token: data.token, expiresAt: new Date(expires).toISOString() };
+}
 
-  return record;
+/** Scrive il tool tramite la route dell'app, con il Bearer. Nessuna scrittura anonima. */
+export async function saveToApp(
+  payload,
+  token,
+  fetchImpl = fetch,
+  config = DIRECT_MODE_CONFIG
+) {
+  if (typeof token !== "string" || !token) {
+    throw new AppError("not_connected", "Collega prima il tuo account AI Tool Deck.");
+  }
+
+  const response = await appRequest(
+    `${config.appUrl}${config.appToolsPath}`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`
+      },
+      body: JSON.stringify(payload)
+    },
+    fetchImpl,
+    config
+  );
+
+  if (response.status === 401) {
+    throw new AppError(
+      "expired",
+      "Sessione scaduta o non valida: collegati di nuovo con email e password."
+    );
+  }
+  if (response.status === 429) {
+    throw new AppError(
+      "rate_limited",
+      `Troppe richieste: riprova ${retryHint(response)}.`
+    );
+  }
+  if (response.status === 400 || response.status === 413) {
+    throw new AppError("rejected", "L'app non ha accettato i dati di questo tool.");
+  }
+  if (!response.ok) {
+    throw new AppError(
+      "unavailable",
+      "AI Tool Deck non è disponibile in questo momento. Riprova più tardi."
+    );
+  }
+
+  // Da qui il record è stato scritto: se la risposta è inattesa non va ritentato alla cieca.
+  try {
+    const record = requireObject(await response.json(), "Record");
+    requireString(record.id, "ID");
+    requireString(record.collectionId, "Collection ID");
+    requireString(record.created, "Data creazione");
+    requireString(record.updated, "Data aggiornamento");
+    requireBoolean(record.deleted, "Stato eliminazione");
+    if (record.collectionName !== config.toolsCollection) {
+      throw new Error("collection");
+    }
+    normalizeToolPayload(record, { url: requireString(record.link, "Link") }, config);
+    return record;
+  } catch {
+    throw new AppError(
+      "unexpected",
+      "Il tool è stato inviato ma la risposta dell'app non è quella attesa. Controlla l'elenco prima di riprovare."
+    );
+  }
 }
 
 export async function analyzeAndSavePage(
   page,
   ollamaApiKey,
+  token,
   fetchImpl = fetch,
   config = DIRECT_MODE_CONFIG
 ) {
+  if (typeof token !== "string" || !token) {
+    throw new AppError("not_connected", "Collega prima il tuo account AI Tool Deck.");
+  }
   const payload = await analyzePage(page, ollamaApiKey, fetchImpl, config);
-  return saveToPocketBase(payload, fetchImpl, config);
+  return saveToApp(payload, token, fetchImpl, config);
 }
