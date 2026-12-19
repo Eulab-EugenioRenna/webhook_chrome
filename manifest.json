@@ -1,12 +1,17 @@
 {
   "manifest_version": 3,
   "name": "Send Page Info to Webhook",
-  "version": "1.4",
-  "permissions": ["activeTab", "storage", "notifications", "scripting"],
+  "version": "1.5",
+  "permissions": [
+    "activeTab",
+    "storage",
+    "notifications",
+    "scripting"
+  ],
   "host_permissions": [
     "https://ollama.eulab.cloud/*",
     "https://ollama.com/*",
-    "https://pocketbase.eulab.cloud/*"
+    "https://ai-tool.eulab.cloud/*"
   ],
   "action": {
     "default_popup": "popup.html",

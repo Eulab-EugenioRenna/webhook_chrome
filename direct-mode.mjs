@@ -2,10 +2,57 @@ export const DIRECT_MODE_CONFIG = Object.freeze({
   model: "gemma4:31b-cloud",
   ollamaChatUrl: "https://ollama.eulab.cloud/api/chat",
   ollamaWebSearchUrl: "https://ollama.com/api/web_search",
-  pocketBaseCollection: "tools_ai",
-  pocketBaseUrl: "https://pocketbase.eulab.cloud",
+  // La scrittura passa SOLO dalla route dell'app (Bearer), mai da PocketBase.
+  appUrl: "https://ai-tool.eulab.cloud",
+  appLoginPath: "/api/auth/login",
+  appToolsPath: "/api/tools",
+  appTimeoutMs: 20000,
+  toolsCollection: "tools_ai",
   source: "chrome-extension"
 });
+
+/**
+ * Errore con messaggio già pronto per l'utente: mai token, password, corpi di
+ * risposta o dettagli interni. `code` serve al popup per decidere cosa fare.
+ */
+export class AppError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = "AppError";
+    this.code = code;
+  }
+}
+
+/**
+ * Limiti dello schema di scrittura dell'app (ToolCreateSchema in
+ * src/lib/tools-schema.ts, ramo eulab/proteggi-route): oltre questi valori
+ * l'app risponde 400. Qui si tronca prima di inviare.
+ */
+export const FIELD_LIMITS = Object.freeze({
+  name: 500,
+  normalizedName: 500,
+  brand: 500,
+  source: 500,
+  category: 200,
+  link: 2000,
+  description: 5000,
+  tag: 200,
+  concept: 300,
+  useCase: 300,
+  listLength: 50
+});
+
+export const GENERIC_ERROR_MESSAGE =
+  "Operazione non riuscita. Riprova; se continua, controlla la pagina e il collegamento.";
+
+/**
+ * Messaggio mostrabile all'utente. Solo gli AppError hanno testo già filtrato;
+ * per ogni altro errore (testo del modello, nomi di tool scelti dal modello,
+ * messaggi di JSON.parse…) si usa un messaggio fisso.
+ */
+export function userMessage(error) {
+  return error instanceof AppError ? error.message : GENERIC_ERROR_MESSAGE;
+}
 
 const TOOL_SCHEMA = {
   type: "object",
@@ -93,11 +140,36 @@ function requireBoolean(value, label) {
   return value;
 }
 
-function requireStringList(value, label) {
+function truncate(text, max) {
+  let out = text.length > max ? text.slice(0, max) : text;
+  // non lasciare mezza coppia surrogata in fondo
+  const last = out.charCodeAt(out.length - 1);
+  if (out.length < text.length && last >= 0xd800 && last <= 0xdbff) {
+    out = out.slice(0, -1);
+  }
+  return out.trim();
+}
+
+function requireLimitedString(value, label, max) {
+  return truncate(requireString(value, label), max);
+}
+
+function requireStringList(value, label, maxItem) {
   if (!Array.isArray(value) || value.some((item) => typeof item !== "string")) {
     throw new Error(`${label} non valido nella risposta AI.`);
   }
-  return [...new Set(value.map((item) => item.trim()).filter(Boolean))];
+  const items = value.map((item) => truncate(item, maxItem)).filter(Boolean);
+  return [...new Set(items)].slice(0, FIELD_LIMITS.listLength);
+}
+
+/** Si ferma prima di qualsiasi richiesta se il link non sta nel limite dell'app. */
+function assertLinkWithinLimit(url) {
+  if (typeof url === "string" && url.length > FIELD_LIMITS.link) {
+    throw new AppError(
+      "link_too_long",
+      "L'indirizzo di questa pagina è troppo lungo per essere salvato su AI Tool Deck."
+    );
+  }
 }
 
 function parseModelJson(content) {
@@ -165,39 +237,47 @@ export function normalizeToolPayload(
 ) {
   const raw = requireObject(rawValue, "Payload");
   const summary = requireObject(raw.summary, "Summary");
-  const name = requireString(raw.name, "Nome");
-  const category = requireString(raw.category, "Categoria");
-  const description = requireString(summary.summary, "Descrizione");
+  const name = requireLimitedString(raw.name, "Nome", FIELD_LIMITS.name);
+  const category = requireLimitedString(raw.category, "Categoria", FIELD_LIMITS.category);
+  const description = requireLimitedString(
+    summary.summary,
+    "Descrizione",
+    FIELD_LIMITS.description
+  );
   requireString(raw.link, "Link");
   requireString(raw.source, "Source");
   requireString(summary.category, "Categoria summary");
   requireString(summary.derivedLink, "Link derivato");
   requireString(summary.name, "Nome summary");
+  assertLinkWithinLimit(page.url);
 
   return {
-    brand: requireString(raw.brand, "Brand"),
+    brand: requireLimitedString(raw.brand, "Brand", FIELD_LIMITS.brand),
     category,
     link: page.url,
     name,
-    source: config.source,
+    source: truncate(config.source, FIELD_LIMITS.source),
     summary: {
       apiAvailable: requireBoolean(summary.apiAvailable, "Disponibilità API"),
       category,
-      concepts: requireStringList(summary.concepts, "Concetti"),
+      concepts: requireStringList(summary.concepts, "Concetti", FIELD_LIMITS.concept),
       derivedLink: page.url,
       name,
-      normalizedName: requireString(summary.normalizedName, "Nome normalizzato")
-        .replace(/\s+/g, " "),
+      normalizedName: requireLimitedString(
+        summary.normalizedName,
+        "Nome normalizzato",
+        FIELD_LIMITS.normalizedName
+      ).replace(/\s+/g, " "),
       summary: description,
-      tags: requireStringList(summary.tags, "Tag"),
-      useCases: requireStringList(summary.useCases, "Casi d'uso")
+      tags: requireStringList(summary.tags, "Tag", FIELD_LIMITS.tag),
+      useCases: requireStringList(summary.useCases, "Casi d'uso", FIELD_LIMITS.useCase)
     }
   };
 }
 
 async function errorMessage(response, prefix) {
-  const body = (await response.text()).trim();
-  return `${prefix}: ${response.status}${body ? ` ${body.slice(0, 300)}` : ""}`;
+  // Solo il codice di stato: il corpo della risposta non va mostrato all'utente.
+  return `${prefix}: codice ${response.status}.`;
 }
 
 function readToolArguments(value) {
@@ -255,8 +335,13 @@ export async function analyzePage(
   config = DIRECT_MODE_CONFIG
 ) {
   if (typeof ollamaApiKey !== "string" || !ollamaApiKey.trim()) {
-    throw new Error("Configura prima la Ollama API key per il web search.");
+    throw new AppError(
+      "ollama_key_missing",
+      "Configura prima la Ollama API key per il web search."
+    );
   }
+  // Prima di spendere richieste AI: se il link non entra nei limiti dell'app, ci si ferma qui.
+  assertLinkWithinLimit(page?.url);
 
   const messages = initialMessages(page, config);
   let searchCount = 0;
@@ -319,7 +404,7 @@ export async function analyzePage(
     try {
       return normalizeToolPayload(parseModelJson(content), page, config);
     } catch (error) {
-      if (round === 5) {
+      if (round === 5 || error instanceof AppError) {
         throw error;
       }
       const reason = error instanceof Error ? error.message : "JSON non valido";
@@ -336,40 +421,181 @@ export async function analyzePage(
   throw new Error("Ollama non ha prodotto un JSON valido entro il limite di tentativi.");
 }
 
-export async function saveToPocketBase(payload, fetchImpl = fetch, config = DIRECT_MODE_CONFIG) {
-  const endpoint =
-    `${config.pocketBaseUrl}/api/collections/` +
-    `${encodeURIComponent(config.pocketBaseCollection)}/records`;
-  const response = await fetchImpl(endpoint, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
-  });
+function retryHint(response) {
+  const seconds = Number.parseInt(response.headers?.get?.("Retry-After") ?? "", 10);
+  if (!Number.isFinite(seconds) || seconds <= 0) return "tra qualche minuto";
+  if (seconds <= 90) return `tra ${seconds} secondi`;
+  return `tra circa ${Math.ceil(seconds / 60)} minuti`;
+}
 
+async function appRequest(url, init, fetchImpl, config) {
+  try {
+    return await fetchImpl(url, {
+      ...init,
+      credentials: "omit",
+      cache: "no-store",
+      // Mai seguire un redirect: password e Bearer non devono partire verso un altro host.
+      redirect: "error",
+      signal: AbortSignal.timeout(config.appTimeoutMs)
+    });
+  } catch {
+    // Rete assente, timeout, redirect rifiutato o origine non ammessa dal CORS dell'app: nessun dettaglio.
+    throw new AppError(
+      "unavailable",
+      "Impossibile contattare AI Tool Deck. Controlla la connessione e riprova più tardi."
+    );
+  }
+}
+
+/**
+ * Login dell'estensione. La password viene inviata e non conservata qui:
+ * restituisce solo `{ token, expiresAt }`.
+ */
+export async function loginToApp(
+  email,
+  password,
+  fetchImpl = fetch,
+  config = DIRECT_MODE_CONFIG,
+  now = Date.now()
+) {
+  if (typeof email !== "string" || !email.trim() || typeof password !== "string" || !password) {
+    throw new AppError("invalid_input", "Inserisci email e password.");
+  }
+
+  const response = await appRequest(
+    `${config.appUrl}${config.appLoginPath}`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Auth-Client": "extension" },
+      body: JSON.stringify({ email: email.trim(), password })
+    },
+    fetchImpl,
+    config
+  );
+
+  if (response.status === 401) {
+    throw new AppError("invalid_credentials", "Email o password non corrette.");
+  }
+  if (response.status === 429) {
+    throw new AppError(
+      "rate_limited",
+      `Troppi tentativi di accesso: riprova ${retryHint(response)}.`
+    );
+  }
+  if (response.status === 404) {
+    throw new AppError("login_disabled", "L'accesso all'app non è ancora attivo.");
+  }
+  if (response.status === 400) {
+    throw new AppError("invalid_input", "Email o password non valide.");
+  }
   if (!response.ok) {
-    throw new Error(await errorMessage(response, "PocketBase non ha salvato il record"));
+    throw new AppError(
+      "unavailable",
+      "AI Tool Deck non è disponibile in questo momento. Riprova più tardi."
+    );
   }
 
-  const record = requireObject(await response.json(), "Record PocketBase");
-  requireString(record.id, "ID PocketBase");
-  requireString(record.collectionId, "Collection ID PocketBase");
-  requireString(record.created, "Data creazione PocketBase");
-  requireString(record.updated, "Data aggiornamento PocketBase");
-  requireBoolean(record.deleted, "Stato eliminazione PocketBase");
-  if (record.collectionName !== config.pocketBaseCollection) {
-    throw new Error("Collection PocketBase inattesa nella risposta.");
+  const unexpected = new AppError(
+    "unexpected",
+    "Risposta dell'app non valida. Riprova più tardi."
+  );
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw unexpected;
   }
-  normalizeToolPayload(record, { url: requireString(record.link, "Link PocketBase") }, config);
+  const expires = Date.parse(data?.expiresAt);
+  if (
+    typeof data?.token !== "string" ||
+    !data.token.trim() ||
+    !Number.isFinite(expires) ||
+    expires <= now
+  ) {
+    throw unexpected;
+  }
+  return { token: data.token, expiresAt: new Date(expires).toISOString() };
+}
 
-  return record;
+/** Scrive il tool tramite la route dell'app, con il Bearer. Nessuna scrittura anonima. */
+export async function saveToApp(
+  payload,
+  token,
+  fetchImpl = fetch,
+  config = DIRECT_MODE_CONFIG
+) {
+  if (typeof token !== "string" || !token) {
+    throw new AppError("not_connected", "Collega prima il tuo account AI Tool Deck.");
+  }
+  assertLinkWithinLimit(payload?.link);
+
+  const response = await appRequest(
+    `${config.appUrl}${config.appToolsPath}`,
+    {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`
+      },
+      body: JSON.stringify(payload)
+    },
+    fetchImpl,
+    config
+  );
+
+  if (response.status === 401) {
+    throw new AppError(
+      "expired",
+      "Sessione scaduta o non valida: collegati di nuovo con email e password."
+    );
+  }
+  if (response.status === 429) {
+    throw new AppError(
+      "rate_limited",
+      `Troppe richieste: riprova ${retryHint(response)}.`
+    );
+  }
+  if (response.status === 400 || response.status === 413) {
+    throw new AppError("rejected", "L'app non ha accettato i dati di questo tool.");
+  }
+  if (!response.ok) {
+    throw new AppError(
+      "unavailable",
+      "AI Tool Deck non è disponibile in questo momento. Riprova più tardi."
+    );
+  }
+
+  // Da qui il record è stato scritto: se la risposta è inattesa non va ritentato alla cieca.
+  try {
+    const record = requireObject(await response.json(), "Record");
+    requireString(record.id, "ID");
+    requireString(record.collectionId, "Collection ID");
+    requireString(record.created, "Data creazione");
+    requireString(record.updated, "Data aggiornamento");
+    requireBoolean(record.deleted, "Stato eliminazione");
+    if (record.collectionName !== config.toolsCollection) {
+      throw new Error("collection");
+    }
+    normalizeToolPayload(record, { url: requireString(record.link, "Link") }, config);
+    return record;
+  } catch {
+    throw new AppError(
+      "unexpected",
+      "Il tool è stato inviato ma la risposta dell'app non è quella attesa. Controlla l'elenco prima di riprovare."
+    );
+  }
 }
 
 export async function analyzeAndSavePage(
   page,
   ollamaApiKey,
+  token,
   fetchImpl = fetch,
   config = DIRECT_MODE_CONFIG
 ) {
+  if (typeof token !== "string" || !token) {
+    throw new AppError("not_connected", "Collega prima il tuo account AI Tool Deck.");
+  }
   const payload = await analyzePage(page, ollamaApiKey, fetchImpl, config);
-  return saveToPocketBase(payload, fetchImpl, config);
+  return saveToApp(payload, token, fetchImpl, config);
 }
